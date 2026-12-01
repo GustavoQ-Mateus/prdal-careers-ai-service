@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, TypeVar
+from urllib.parse import urlparse
 
 import anthropic
 import httpx
@@ -29,6 +30,7 @@ MAX_RETRIES_PADRAO = 2
 ESPERA_INICIAL_S = 0.5
 ESPERA_MAXIMA_S = 8.0
 STATUS_REPETIVEIS = (408, 409, 429)
+HOST_ANTHROPIC = "api.anthropic.com"
 
 logger = logging.getLogger(__name__)
 
@@ -259,8 +261,16 @@ def cliente() -> Any:
     if _cliente is None:
         with _trava_cliente:
             if _cliente is None:
-                _cliente = anthropic.Anthropic(max_retries=0, timeout=_teto_s())
+                _cliente = anthropic.Anthropic(max_retries=0, timeout=_teto_s(), **credencial_do_cliente())
     return _cliente
+
+
+def credencial_do_cliente() -> dict[str, str]:
+    base = os.getenv("ANTHROPIC_BASE_URL", "").strip()
+    if not base or urlparse(base).hostname == HOST_ANTHROPIC:
+        return {}
+    chave = os.getenv("ANTHROPIC_AUTH_TOKEN", "").strip() or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    return {"auth_token": chave} if chave else {}
 
 
 def definir_cliente(novo: Any) -> None:
