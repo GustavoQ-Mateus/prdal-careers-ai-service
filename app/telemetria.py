@@ -5,6 +5,9 @@ from typing import Any
 
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from . import sinais
+from .observabilidade import correlacao_atual
+
 logger = logging.getLogger("prdal.llm")
 
 _provedor: Any = None
@@ -49,6 +52,7 @@ def exportando() -> bool:
 
 def registrar_chamada(atributos: dict[str, Any], inicio_ns: int, fim_ns: int, erro: str | None = None) -> None:
     limpos = {chave: valor for chave, valor in atributos.items() if valor is not None}
+    _emitir_sinais_da_chamada(limpos, erro)
     if _tracer is None:
         logger.info(json.dumps({"evento": "chamada_llm", **limpos}, ensure_ascii=False, sort_keys=True, default=list))
         return
@@ -61,3 +65,19 @@ def registrar_chamada(atributos: dict[str, Any], inicio_ns: int, fim_ns: int, er
     if erro:
         span.set_status(Status(StatusCode.ERROR, erro))
     span.end(end_time=fim_ns)
+
+
+def _emitir_sinais_da_chamada(atributos: dict[str, Any], erro: str | None) -> None:
+    etapa = sinais.subno_do_chamador(str(atributos.get("prdal.chamador", "")))
+    correlacao = correlacao_atual()
+    sinais.emitir(sinais.NO_CENTRAL, etapa, "interno", correlacao, status="erro" if erro else "ok")
+    tokens = (atributos.get("gen_ai.usage.input_tokens") or 0) + (atributos.get("gen_ai.usage.output_tokens") or 0)
+    sinais.emitir(
+        etapa,
+        sinais.NO_LLM,
+        "llm",
+        correlacao,
+        status="erro" if erro else "ok",
+        duracaoMs=atributos.get("prdal.latencia_ms"),
+        tokens=tokens,
+    )
