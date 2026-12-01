@@ -13,7 +13,7 @@ import anthropic
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from . import telemetria
+from . import provedor_falso, telemetria
 from .seguranca import em_desenvolvimento
 from .segredos import carregar_chave
 
@@ -90,10 +90,14 @@ def _env_int(nome: str, fallback: int) -> int:
 
 
 def modelo_configurado() -> str | None:
-    return os.getenv("AI_MODEL", "").strip() or None
+    modelo = os.getenv("AI_MODEL", "").strip()
+    if modelo:
+        return modelo
+    return provedor_falso.MODELO_FALSO if provedor_falso.ligado() else None
 
 
 def exigir_modelo_no_boot() -> None:
+    provedor_falso.exigir_configuracao_valida()
     if em_desenvolvimento() or modelo_configurado():
         return
     raise ModeloAusente(
@@ -243,11 +247,15 @@ _trava_cliente = threading.Lock()
 
 
 def _credencial_presente() -> bool:
+    if provedor_falso.ligado():
+        return True
     return bool(os.getenv("ANTHROPIC_API_KEY", "").strip() or os.getenv("ANTHROPIC_AUTH_TOKEN", "").strip())
 
 
 def cliente() -> Any:
     global _cliente
+    if provedor_falso.ligado():
+        return provedor_falso.ClienteFalso()
     if _cliente is None:
         with _trava_cliente:
             if _cliente is None:
@@ -652,6 +660,8 @@ def complete_model(
         "prdal.prompt_version": prompt_version or versao_do_prompt(chamador, system),
         "prdal.tentativa": 1,
     }
+    if provedor_falso.ligado():
+        return _validar(provedor_falso.responder_estruturado(chamador, user, schema), schema, validar)
     resposta = _chamar(requisicao, op, rotulo)
     texto = _texto_da_resposta(resposta)
     try:
