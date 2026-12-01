@@ -11,13 +11,17 @@ from datetime import datetime, timezone
 
 from starlette.requests import Request
 
+from . import sinais
+
 HEADER_REQUEST_ID = "X-Request-Id"
+HEADER_CORRELACAO = "x-correlacao-id"
 SERVICO = "ai-service"
 ROTAS_SILENCIOSAS = frozenset({"/health", "/ready"})
 MENSAGEM_DESLIGAMENTO = "O servico de IA esta reiniciando e a resposta foi interrompida. Envie a mensagem de novo para continuar."
 
 _REQUEST_ID_VALIDO = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_id", default=None)
+_correlacao: contextvars.ContextVar[str | None] = contextvars.ContextVar("correlacao", default=None)
 _CAMPOS_PADRAO = set(vars(logging.makeLogRecord({}))) | {"message", "asctime"}
 
 desligando = threading.Event()
@@ -26,6 +30,10 @@ acesso = logging.getLogger("prdal.http")
 
 def request_id_atual() -> str | None:
     return _request_id.get()
+
+
+def correlacao_atual() -> str | None:
+    return _correlacao.get()
 
 
 def request_id_de(recebido: str | None) -> str:
@@ -43,6 +51,9 @@ class FormatadorJson(logging.Formatter):
         request_id = getattr(registro, "requestId", None) or request_id_atual()
         if request_id:
             linha["requestId"] = request_id
+        correlacao = getattr(registro, "correlacaoId", None) or correlacao_atual()
+        if correlacao:
+            linha["correlacaoId"] = correlacao
         linha["mensagem"] = registro.getMessage()
         for chave, valor in vars(registro).items():
             if chave not in _CAMPOS_PADRAO and chave not in linha:
@@ -67,12 +78,15 @@ def configurar_logs(nivel: int = logging.INFO) -> None:
 async def middleware_requisicao(request: Request, call_next):
     request_id = request_id_de(request.headers.get(HEADER_REQUEST_ID))
     marca = _request_id.set(request_id)
+    correlacao = request_id_de(request.headers.get(HEADER_CORRELACAO))
+    marca_correlacao = _correlacao.set(correlacao)
     inicio = time.perf_counter()
     status = 500
     try:
         resposta = await call_next(request)
         status = resposta.status_code
         resposta.headers[HEADER_REQUEST_ID] = request_id
+        resposta.headers[HEADER_CORRELACAO] = correlacao
         return resposta
     finally:
         if request.url.path not in ROTAS_SILENCIOSAS:
@@ -86,7 +100,24 @@ async def middleware_requisicao(request: Request, call_next):
                     "duracaoMs": round((time.perf_counter() - inicio) * 1000),
                 },
             )
+        _emitir_sinal_da_rota(request, status, inicio, correlacao)
         _request_id.reset(marca)
+        _correlacao.reset(marca_correlacao)
+
+
+def _emitir_sinal_da_rota(request: Request, status: int, inicio: float, correlacao: str) -> None:
+    destino = sinais.subno_da_rota(request.url.path)
+    if destino is None:
+        return
+    sinais.emitir(
+        sinais.origem_de(request.headers.get(sinais.HEADER_ORIGEM)),
+        destino,
+        "http",
+        correlacao,
+        rota=f"{request.method} {request.url.path}",
+        status=status,
+        duracaoMs=round((time.perf_counter() - inicio) * 1000),
+    )
 
 
 def avisar_desligamento() -> None:
